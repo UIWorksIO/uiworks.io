@@ -1,17 +1,14 @@
 import { useEffect, useRef } from "react";
 
-type Particle = {
+type HexCell = {
   x: number;
   y: number;
-  vx: number;
-  vy: number;
-  r: number;
-  a: number;
+  heat: number;
+  base: number;
 };
 
 /**
- * Soft interactive field — particles, links, and drifting orbs
- * inspired by Applied Compute / Oasis ambient motion.
+ * Hero ambient: full-screen hex lattice + mouse trail + V arcs.
  */
 export function AmbientCanvas() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -19,6 +16,7 @@ export function AmbientCanvas() {
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (reduce) return;
 
@@ -29,13 +27,61 @@ export function AmbientCanvas() {
     let w = 0;
     let h = 0;
     let dpr = 1;
-    const mouse = { x: 0.5, y: 0.4, tx: 0.5, ty: 0.4 };
-    const orbs = [
-      { x: 0.32, y: 0.38, r: 220, hue: 18 },
-      { x: 0.68, y: 0.42, r: 180, hue: 28 },
-      { x: 0.5, y: 0.62, r: 160, hue: 12 },
-    ];
-    let particles: Particle[] = [];
+    let cells: HexCell[] = [];
+    let hexSize = 16;
+    const mouse = { x: -9999, y: -9999, px: -9999, py: -9999, active: false };
+    const trail: { x: number; y: number; life: number }[] = [];
+
+    const hexCorner = (cx: number, cy: number, size: number, i: number) => {
+      const a = (Math.PI / 3) * i - Math.PI / 6;
+      return [cx + Math.cos(a) * size, cy + Math.sin(a) * size] as const;
+    };
+
+    const drawHex = (
+      cx: number,
+      cy: number,
+      size: number,
+      fill: string | null,
+      stroke: string | null,
+      lineWidth = 1,
+    ) => {
+      ctx.beginPath();
+      for (let i = 0; i < 6; i++) {
+        const [x, y] = hexCorner(cx, cy, size, i);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.closePath();
+      if (fill) {
+        ctx.fillStyle = fill;
+        ctx.fill();
+      }
+      if (stroke) {
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = lineWidth;
+        ctx.stroke();
+      }
+    };
+
+    const buildGrid = () => {
+      cells = [];
+      const wHex = hexSize * Math.sqrt(3);
+      const hHex = hexSize * 1.5;
+      const cols = Math.ceil(w / wHex) + 3;
+      const rows = Math.ceil(h / hHex) + 3;
+
+      for (let row = -1; row < rows; row++) {
+        for (let col = -1; col < cols; col++) {
+          const x = col * wHex + (row % 2 ? wHex / 2 : 0);
+          const y = row * hHex;
+          const nx = x / w - 0.5;
+          const ny = y / h - 0.45;
+          const dist = Math.hypot(nx * 1.15, ny * 1.05);
+          const base = Math.max(0, 0.22 - dist * 0.18) + Math.random() * 0.04;
+          cells.push({ x, y, heat: 0, base });
+        }
+      }
+    };
 
     const resize = () => {
       dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -44,120 +90,147 @@ export function AmbientCanvas() {
       canvas.width = Math.floor(w * dpr);
       canvas.height = Math.floor(h * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      hexSize = w < 640 ? 14 : w < 1100 ? 16 : 18;
+      buildGrid();
+    };
 
-      const count = Math.floor(Math.min(90, (w * h) / 14000));
-      particles = Array.from({ length: count }, () => ({
-        x: Math.random() * w,
-        y: Math.random() * h,
-        vx: (Math.random() - 0.5) * 0.35,
-        vy: (Math.random() - 0.5) * 0.35,
-        r: 1.2 + Math.random() * 2.2,
-        a: 0.25 + Math.random() * 0.45,
-      }));
+    const paintAlongSegment = (x0: number, y0: number, x1: number, y1: number) => {
+      const dist = Math.hypot(x1 - x0, y1 - y0);
+      const steps = Math.max(1, Math.ceil(dist / 8));
+      for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        const x = x0 + (x1 - x0) * t;
+        const y = y0 + (y1 - y0) * t;
+        trail.push({ x, y, life: 1 });
+        const radius = hexSize * 3.2;
+        for (const cell of cells) {
+          const d = Math.hypot(cell.x - x, cell.y - y);
+          if (d < radius) {
+            const strength = (1 - d / radius) ** 1.6;
+            cell.heat = Math.min(1.35, cell.heat + strength * 0.55);
+          }
+        }
+      }
     };
 
     const onMove = (e: PointerEvent) => {
       const rect = canvas.getBoundingClientRect();
-      mouse.tx = (e.clientX - rect.left) / rect.width;
-      mouse.ty = (e.clientY - rect.top) / rect.height;
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      if (mouse.active) paintAlongSegment(mouse.px, mouse.py, x, y);
+      else paintAlongSegment(x, y, x, y);
+      mouse.px = x;
+      mouse.py = y;
+      mouse.x = x;
+      mouse.y = y;
+      mouse.active = true;
     };
 
-    const drawHexHint = (cx: number, cy: number, size: number, alpha: number) => {
-      ctx.beginPath();
-      for (let i = 0; i < 6; i++) {
-        const a = (Math.PI / 3) * i - Math.PI / 6;
-        const x = cx + Math.cos(a) * size;
-        const y = cy + Math.sin(a) * size;
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
-      ctx.closePath();
-      ctx.strokeStyle = `rgba(241,90,36,${alpha})`;
-      ctx.lineWidth = 1;
-      ctx.stroke();
+    const onLeave = () => {
+      mouse.active = false;
+      mouse.x = -9999;
+      mouse.y = -9999;
     };
 
     const tick = (t: number) => {
-      mouse.x += (mouse.tx - mouse.x) * 0.06;
-      mouse.y += (mouse.ty - mouse.y) * 0.06;
-
       ctx.clearRect(0, 0, w, h);
 
-      // drifting soft orbs
-      for (const orb of orbs) {
-        const ox = (orb.x + Math.sin(t * 0.00025 + orb.hue) * 0.04 + (mouse.x - 0.5) * 0.04) * w;
-        const oy = (orb.y + Math.cos(t * 0.0003 + orb.hue) * 0.035 + (mouse.y - 0.5) * 0.04) * h;
-        const g = ctx.createRadialGradient(ox, oy, 0, ox, oy, orb.r);
-        g.addColorStop(0, `hsla(${orb.hue}, 95%, 58%, 0.22)`);
-        g.addColorStop(0.45, `hsla(${orb.hue}, 90%, 60%, 0.08)`);
-        g.addColorStop(1, "hsla(20, 90%, 60%, 0)");
+      const blooms = [
+        { x: 0.28, y: 0.36, r: Math.min(w, h) * 0.42, a: 0.16 },
+        { x: 0.72, y: 0.4, r: Math.min(w, h) * 0.36, a: 0.13 },
+        { x: 0.5, y: 0.58, r: Math.min(w, h) * 0.3, a: 0.1 },
+      ];
+      for (const b of blooms) {
+        const ox = (b.x + Math.sin(t * 0.00022 + b.x * 8) * 0.03) * w;
+        const oy = (b.y + Math.cos(t * 0.00028 + b.y * 6) * 0.025) * h;
+        const g = ctx.createRadialGradient(ox, oy, 0, ox, oy, b.r);
+        g.addColorStop(0, `rgba(241,90,36,${b.a})`);
+        g.addColorStop(0.55, "rgba(241,90,36,0.04)");
+        g.addColorStop(1, "rgba(241,90,36,0)");
         ctx.fillStyle = g;
         ctx.beginPath();
-        ctx.arc(ox, oy, orb.r, 0, Math.PI * 2);
+        ctx.arc(ox, oy, b.r, 0, Math.PI * 2);
         ctx.fill();
       }
 
-      // faint hex constellation near edges
-      drawHexHint(w * 0.14, h * 0.28, 28, 0.18);
-      drawHexHint(w * 0.86, h * 0.32, 34, 0.16);
-      drawHexHint(w * 0.18, h * 0.72, 22, 0.12);
-      drawHexHint(w * 0.82, h * 0.68, 26, 0.14);
+      // V framing arcs (legacy)
+      ctx.strokeStyle = "rgba(241,90,36,0.32)";
+      ctx.lineWidth = 1.35;
+      ctx.beginPath();
+      ctx.moveTo(w * 0.1, h * 0.1);
+      ctx.quadraticCurveTo(w * 0.26, h * 0.5, w * 0.4, h * 0.92);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(w * 0.9, h * 0.1);
+      ctx.quadraticCurveTo(w * 0.74, h * 0.5, w * 0.6, h * 0.92);
+      ctx.stroke();
 
-      // particles + links
-      const mx = mouse.x * w;
-      const my = mouse.y * h;
-      for (const p of particles) {
-        const dx = mx - p.x;
-        const dy = my - p.y;
-        const dist = Math.hypot(dx, dy) || 1;
-        if (dist < 180) {
-          p.vx += (dx / dist) * 0.01;
-          p.vy += (dy / dist) * 0.01;
-        }
-        p.vx *= 0.99;
-        p.vy *= 0.99;
-        p.x += p.vx;
-        p.y += p.vy;
-        if (p.x < -20) p.x = w + 20;
-        if (p.x > w + 20) p.x = -20;
-        if (p.y < -20) p.y = h + 20;
-        if (p.y > h + 20) p.y = -20;
-      }
+      for (const cell of cells) {
+        cell.heat *= 0.935;
+        if (cell.heat < 0.01) cell.heat = 0;
 
-      for (let i = 0; i < particles.length; i++) {
-        const a = particles[i];
-        for (let j = i + 1; j < particles.length; j++) {
-          const b = particles[j];
-          const d = Math.hypot(a.x - b.x, a.y - b.y);
-          if (d < 110) {
-            ctx.strokeStyle = `rgba(241,90,36,${0.16 * (1 - d / 110)})`;
-            ctx.lineWidth = 1;
-            ctx.beginPath();
-            ctx.moveTo(a.x, a.y);
-            ctx.lineTo(b.x, b.y);
-            ctx.stroke();
+        const intensity = Math.min(1, cell.base * 0.9 + cell.heat);
+        if (intensity < 0.02) continue;
+
+        if (cell.heat > 0.08) {
+          const fillA = Math.min(0.55, 0.08 + cell.heat * 0.42);
+          const strokeA = Math.min(0.7, 0.15 + cell.heat * 0.5);
+          drawHex(
+            cell.x,
+            cell.y,
+            hexSize * (0.72 + cell.heat * 0.12),
+            `rgba(241,90,36,${fillA})`,
+            `rgba(241,90,36,${strokeA})`,
+            1.1,
+          );
+          if (cell.heat > 0.25) {
+            ctx.fillStyle = `rgba(241,90,36,${0.35 * cell.heat})`;
+            for (let i = 0; i < 5; i++) {
+              const a = (i / 5) * Math.PI * 2 + t * 0.001;
+              const rr = hexSize * 0.28;
+              ctx.beginPath();
+              ctx.arc(cell.x + Math.cos(a) * rr, cell.y + Math.sin(a) * rr, 1.1, 0, Math.PI * 2);
+              ctx.fill();
+            }
           }
+        } else {
+          drawHex(
+            cell.x,
+            cell.y,
+            hexSize * 0.72,
+            null,
+            `rgba(241,90,36,${0.08 + intensity * 0.2})`,
+            0.8,
+          );
+          ctx.fillStyle = `rgba(241,90,36,${0.12 + intensity * 0.25})`;
+          ctx.beginPath();
+          ctx.arc(cell.x, cell.y, 1.15, 0, Math.PI * 2);
+          ctx.fill();
         }
       }
 
-      for (const p of particles) {
+      for (let i = trail.length - 1; i >= 0; i--) {
+        const p = trail[i];
+        p.life *= 0.92;
+        if (p.life < 0.03) {
+          trail.splice(i, 1);
+          continue;
+        }
+        const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, hexSize * 3.5);
+        g.addColorStop(0, `rgba(241,90,36,${0.12 * p.life})`);
+        g.addColorStop(1, "rgba(241,90,36,0)");
+        ctx.fillStyle = g;
         ctx.beginPath();
-        ctx.fillStyle = `rgba(241,90,36,${p.a})`;
-        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.arc(p.x, p.y, hexSize * 3.5, 0, Math.PI * 2);
         ctx.fill();
       }
 
-      // framing arcs
-      ctx.strokeStyle = "rgba(241,90,36,0.35)";
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      ctx.moveTo(w * 0.12, h * 0.12);
-      ctx.quadraticCurveTo(w * 0.28, h * 0.5, w * 0.42, h * 0.92);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(w * 0.88, h * 0.12);
-      ctx.quadraticCurveTo(w * 0.72, h * 0.5, w * 0.58, h * 0.92);
-      ctx.stroke();
+      const veil = ctx.createRadialGradient(w * 0.5, h * 0.42, w * 0.08, w * 0.5, h * 0.42, w * 0.42);
+      veil.addColorStop(0, "rgba(250,247,242,0.72)");
+      veil.addColorStop(0.55, "rgba(250,247,242,0.28)");
+      veil.addColorStop(1, "rgba(250,247,242,0)");
+      ctx.fillStyle = veil;
+      ctx.fillRect(0, 0, w, h);
 
       raf = requestAnimationFrame(tick);
     };
@@ -165,20 +238,18 @@ export function AmbientCanvas() {
     resize();
     window.addEventListener("resize", resize);
     window.addEventListener("pointermove", onMove, { passive: true });
+    window.addEventListener("pointerleave", onLeave);
+    canvas.addEventListener("pointerleave", onLeave);
     raf = requestAnimationFrame(tick);
 
     return () => {
       cancelAnimationFrame(raf);
       window.removeEventListener("resize", resize);
       window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerleave", onLeave);
+      canvas.removeEventListener("pointerleave", onLeave);
     };
   }, []);
 
-  return (
-    <canvas
-      ref={canvasRef}
-      className="pointer-events-none absolute inset-0 h-full w-full"
-      aria-hidden
-    />
-  );
+  return <canvas ref={canvasRef} className="absolute inset-0 h-full w-full" aria-hidden />;
 }

@@ -50,7 +50,9 @@ export function Hero() {
 
   return (
     <section ref={root} className="relative isolate min-h-[100svh] overflow-hidden bg-cream">
-      <AmbientCanvas />
+      <div className="absolute inset-0 z-0">
+        <AmbientCanvas />
+      </div>
 
       <div className="relative z-10 mx-auto flex min-h-[100svh] max-w-6xl flex-col px-6 pb-10 pt-6 lg:px-8">
         <header className="hero-nav flex items-center justify-between gap-4">
